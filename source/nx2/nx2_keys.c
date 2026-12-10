@@ -1,3 +1,7 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ * Adapted from JmpCallPoo's NX2 Local Updater AIO (https://github.com/JmpCallPoo)
+ */
 #include "nx2_keys.h"
 #include "log.h"
 

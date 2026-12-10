@@ -1,3 +1,7 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-only
+ * Speed7 integration glue for JmpCallPoo's NX2 Local Updater AIO (https://github.com/JmpCallPoo)
+ */
 #include "nx2_core.h"
 #include "nx2_catalog.h"
 #include "nx2_keys.h"
