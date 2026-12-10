@@ -30,6 +30,7 @@ extern "C" {
 #include "switch_init.h"
 #include "usb_composite.h"
 #include "usb_worker.h"
+#include "nx2_core.h"
 
 extern "C" const char *seed7_preview_text(void);
 }
@@ -427,7 +428,7 @@ constexpr float CONTENT_H = H - BOTTOM - CONTENT_Y - 24.0f;
 constexpr float COL_GAP = 24.0f;
 constexpr float SEND_LIST_W = 1120.0f;
 
-enum Tab { TAB_SEND = 0, TAB_LIVE = 1, TAB_LDN = 2, TAB_JS = 3, TAB_ARTEMIS_LOADER = 4, TAB_WIZARD = 5 };
+enum Tab { TAB_SEND = 0, TAB_LIVE = 1, TAB_LDN = 2, TAB_JS = 3, TAB_ARTEMIS_LOADER = 4, TAB_WIZARD = 5, TAB_NX2_FW = 6, TAB_NX2_EXFAT = 7 };
 enum Overlay { OV_NONE, OV_RUNNING, OV_RESULT };
 enum Mode { MODE_TEXT, MODE_SCRIPT, MODE_CHAT, MODE_JS, MODE_ARTEMIS, MODE_UNKNOWN };
 
@@ -501,6 +502,11 @@ static bool     g_wiz_recon_auto_paused = false;
 static bool     g_wiz_send_ack = true;
 static constexpr int WIZ_PREV_COUNT = 20;
 static int      g_wiz_preview_idx = -1;
+static constexpr int NX2_FW_PREV_COUNT = 6;
+static constexpr int NX2_EXFAT_PREV_COUNT = 5;
+static int      g_nx2_fw_preview = -1;
+static int      g_nx2_exfat_preview = -1;
+static int      g_nx2_carrier_idx = 0;
 static int      g_wiz_js_scroll = 0;
 static Rect     g_wiz_primary_rect;
 static Rect     g_wiz_sec_rect;
@@ -512,11 +518,11 @@ static bool     g_tools_intro_modal = false;
 static bool     g_tools_intro_chk = false;
 static bool     g_tools_intro_seen = false;
 static int      g_tools_intro_sel = 0;
-static Rect     g_tools_intro_card_rects[5];
+static Rect     g_tools_intro_card_rects[7];
 static Rect     g_tools_intro_chk_rect;
 static Rect     g_tools_intro_close_rect;
-static const Tab kOrigToolTabs[5] = {
-    TAB_LDN, TAB_JS, TAB_ARTEMIS_LOADER, TAB_SEND, TAB_LIVE
+static const Tab kOrigToolTabs[7] = {
+    TAB_LDN, TAB_JS, TAB_ARTEMIS_LOADER, TAB_SEND, TAB_LIVE, TAB_NX2_FW, TAB_NX2_EXFAT
 };
 
 static bool tools_intro_load_skip(void) {
@@ -1245,6 +1251,32 @@ void draw_top(const Seed7AppSnapshot &s, const UsbCompositeStatus *u) {
     } else if (g_tab == TAB_JS && (local_ap_active() || local_ap_starting())) {
         chip_txt = local_ap_active() ? "Local AP active" : "Starting AP";
         dot = local_ap_active() ? draw::OK : draw::ACCENT2;
+    } else if (g_tab == TAB_NX2_FW) {
+        Nx2Status nxs;
+        nx2_get_status(&nxs);
+        if (g_nx2_fw_preview >= 0) {
+            snprintf(prev_chip, sizeof(prev_chip), "Preview %d/%d", g_nx2_fw_preview + 1, NX2_FW_PREV_COUNT);
+            chip_txt = prev_chip; dot = draw::ACCENT2;
+        } else if (nxs.running && nxs.mode == NX2_MODE_HOST_LDN) {
+            chip_txt = nxs.ready_to_trigger ? "Switch 2 joined" : "LDN live";
+            dot = draw::OK;
+        } else if (appletGetAppletType() == AppletType_Application) {
+            chip_txt = "Run in applet mode"; dot = draw::ERR;
+        } else {
+            chip_txt = "FW Updater"; dot = draw::ACCENT;
+        }
+    } else if (g_tab == TAB_NX2_EXFAT) {
+        Nx2Status nxs;
+        nx2_get_status(&nxs);
+        if (g_nx2_exfat_preview >= 0) {
+            snprintf(prev_chip, sizeof(prev_chip), "Preview %d/%d", g_nx2_exfat_preview + 1, NX2_EXFAT_PREV_COUNT);
+            chip_txt = prev_chip; dot = draw::ACCENT2;
+        } else if (nxs.running && nxs.mode == NX2_MODE_HOST_AP_EXFAT) {
+            chip_txt = nxs.client_connected ? "Switch 2 connected" : "exFAT AP live";
+            dot = draw::OK;
+        } else {
+            chip_txt = "exFAT Installer"; dot = draw::ACCENT;
+        }
     } else if (g_tab == TAB_JS || g_tab == TAB_ARTEMIS_LOADER) {
         chip_txt = wifi ? "Wi-Fi connected" : "Wi-Fi off";
         dot = wifi ? draw::OK : draw::ERR;
@@ -1298,7 +1330,7 @@ void draw_bottom(const Hint *hints, int n) {
         x += draw::text_size(30, lbl).x + 8;
         x += draw::button(x, y + 2, 40, a2) + 18;
     };
-    if (no_modal && g_tab == TAB_WIZARD) {
+    if (no_modal && (g_tab == TAB_WIZARD || g_tab == TAB_NX2_FW || g_tab == TAB_NX2_EXFAT)) {
         draw_pair(ACT_L1, "Preview", ACT_R1);
     }
     if (no_modal) {
@@ -3943,10 +3975,16 @@ void draw_explain_modal(void) {
     draw::panel(cx, cy, cw, ch);
     draw::frame(cx, cy, cw, ch, draw::ACCENT, 20, 2.4f);
 
-    draw::text(cx + 48, cy + 32, 42, draw::TEXT, "Speed7 Guide & Explanation", true);
+    const char *exp_title = (g_tab == TAB_NX2_FW) ? "Switch 2 Firmware Updater - Guide"
+                          : (g_tab == TAB_NX2_EXFAT) ? "Switch 2 exFAT Installer - Guide"
+                                                     : "Speed7 Guide & Explanation";
+    draw::text(cx + 48, cy + 32, 42, draw::TEXT, exp_title, true);
 
     // Two page tabs
-    static const char *ptabs[2] = {"This Step", "How Speed7 Works"};
+    const char *ptabs[2] = {
+        "This Step",
+        (g_tab == TAB_NX2_FW || g_tab == TAB_NX2_EXFAT) ? "Setup & Safety" : "How Speed7 Works"
+    };
     float tx = cx + 48, ty = cy + 96, tw = 340, th = 58;
     for (int i = 0; i < 2; i++) {
         Rect r{tx + i * (tw + 16), ty, tw, th};
@@ -3967,6 +4005,164 @@ void draw_explain_modal(void) {
     draw::rect(cx + 48, ty + th + 20, cw - 96, 2, draw::LINE, 0);
     float body_y = ty + th + 42, body_w = cw - 96;
 
+    if (g_tab == TAB_NX2_FW) {
+        int fw_stage = 1;
+        if (g_nx2_fw_preview >= 0) {
+            fw_stage = (g_nx2_fw_preview == 0) ? 1
+                     : (g_nx2_fw_preview == 1 || g_nx2_fw_preview == 5) ? 2
+                     : (g_nx2_fw_preview == 2 || g_nx2_fw_preview == 3) ? 3 : 4;
+        } else {
+            Nx2Status nxs; nx2_get_status(&nxs);
+            if (nxs.mode == NX2_MODE_HOST_LDN && (nxs.running || nxs.done_ok || nxs.has_error)) {
+                if (nxs.verifying || nxs.has_error) fw_stage = 2;
+                else if (nxs.bytes_total > 0 || nxs.done_ok) fw_stage = 4;
+                else fw_stage = 3;
+            }
+        }
+        if (g_explain_page == 0) {
+            if (fw_stage == 1) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 1: Prepare & Pick Carrier Game", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Check the auto-detected Switch 1 requirements on the right (Applet Mode, prod.keys, and the NX2_23_0_1 firmware folder).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 168, 28, draw::WHITE,
+                    "2. Pick a Carrier Game that is installed on your Switch 2 (e.g. Civilization VII, MK8D, Odyssey, Minecraft, or press Y for a custom Title ID).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 276, 28, draw::WHITE,
+                    "3. Switch 1 does NOT need that game installed. When everything is green, press A to start.",
+                    body_w, 38, 3);
+            } else if (fw_stage == 2) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 2: Verifying 23.0.1 Firmware", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Speed7 checks every .cnmt and .nca file in NX2_23_0_1/ against its expected SHA-256 hash so a corrupt dump can never be sent.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 168, 28, draw::WHITE,
+                    "2. It extracts the HMAC signing key and LDN passphrase into RAM from your Switch 1 NAND using prod.keys.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 276, 28, draw::GOLD,
+                    "Missing files or SHA-256 error? Check the path in the log, copy your files to Switch 1 SD, and press B to go back.",
+                    body_w, 38, 3);
+            } else if (fw_stage == 3) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 3: LDN Lobby Live (NX2Updater)", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Switch 1 is now advertising an offline Local Version Matching lobby named NX2Updater.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 160, 28, draw::WHITE,
+                    "2. On Switch 2 HOME Menu: highlight your carrier game -> press + -> Software Update -> Match Version with Local Users -> Join NX2Updater.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 272, 28, draw::WHITE,
+                    "3. As soon as Switch 1 says Switch 2 joined, press A on Switch 1 to trigger the update, then confirm the popup on Switch 2.",
+                    body_w, 38, 3);
+            } else {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 4: Streaming 23.0.1 Update", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Switch 2 is downloading the signed 23.0.1 firmware directly from Switch 1 over local wireless (TCP 55556).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 168, 28, draw::WHITE,
+                    "2. Phase 1 stays at 0% for ~65-70 seconds while metadata is prepared, then Phase 2 takes ~4-6 minutes.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 276, 28, draw::WHITE,
+                    "3. Keep both consoles close together and untouched until Switch 2 finishes flashing and reboots onto 23.0.1.",
+                    body_w, 38, 3);
+            }
+        } else {
+            draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Switch 2 & Switch 1 Setup + Safety", true);
+            draw_wrapped(cx + 48, body_y + 56, 26, draw::WHITE,
+                "- Stock Switch 2 (<23.0.1): No kaiHEN, no homebrew, no prod.keys, and no firmware files needed on Switch 2.",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 134, 26, draw::WHITE,
+                "- Air-Gap Switch 2 First: Open Internet Settings and delete ALL saved Wi-Fi networks, then turn Airplane Mode OFF.",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 212, 26, draw::WHITE,
+                "- Switch 1 Applet Mode: Launch Speed7 from ALBUM (not R + Game) with prod.keys (Lockpick_RCM_PRO on HOS 20+) and NX2_23_0_1/.",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 294, 26, draw::GOLD,
+                "- Error 2211-0525? Boot Switch 2 into Maintenance Mode (Vol+ & Vol- + Power) and power off without resetting to clear stuck tasks.",
+                body_w, 35, 3);
+        }
+        Hint hints[] = {{ACT_LEFT, "Switch page"}, {ACT_CIRCLE, "Close"}};
+        draw_bottom(hints, 2);
+        return;
+    }
+    if (g_tab == TAB_NX2_EXFAT) {
+        int ex_stage = 1;
+        if (g_nx2_exfat_preview >= 0) {
+            ex_stage = (g_nx2_exfat_preview == 0) ? 1
+                     : (g_nx2_exfat_preview == 1) ? 2
+                     : (g_nx2_exfat_preview == 2) ? 3 : 4;
+        } else {
+            Nx2Status nxs; nx2_get_status(&nxs);
+            if (nxs.mode == NX2_MODE_HOST_AP_EXFAT && (nxs.running || nxs.done_ok || nxs.has_error)) {
+                if (nxs.verifying || nxs.has_error) ex_stage = 2;
+                else if (nxs.bytes_total > 0 || nxs.done_ok) ex_stage = 4;
+                else ex_stage = 3;
+            }
+        }
+        if (g_explain_page == 0) {
+            if (ex_stage == 1) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 1: Prepare Switch 1 exFAT Host", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Check the auto-detected Switch 1 requirements on the right: prod.keys plus EITHER the ~5 MB exfat/ folder OR your full NX2_23_0_1/ folder.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 172, 28, draw::WHITE,
+                    "2. Your Switch 2 (already on 23.0.1 running kaiHEN) only needs nx2-exfat-installer.nro on its temporary FAT32 card.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 280, 28, draw::WHITE,
+                    "3. Press A to verify the ~5 MB exFAT package and start Speed7's private Local AP.",
+                    body_w, 38, 3);
+            } else if (ex_stage == 2) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 2: Fast ~5 MB exFAT Check", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Speed7 verifies only the SystemUpdate meta and BootImagePackageExFat (040000000000081b, ~5.04 MB) instead of hashing 800 MB.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 172, 28, draw::WHITE,
+                    "2. It signs the delivery packet in RAM using your Switch 1 prod.keys so Switch 2's official updater trusts it.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 280, 28, draw::WHITE,
+                    "3. This usually finishes in about 1 second and immediately brings up the Local AP.",
+                    body_w, 38, 3);
+            } else if (ex_stage == 3) {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 3: Local AP Live (Connect Switch 2)", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. On Switch 2 (23.0.1), connect to the Speed7 Wi-Fi network shown on screen (password: speed7ap, Auto IP & DNS).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 172, 28, draw::WHITE,
+                    "2. Launch nx2-exfat-installer.nro under kaiHEN on Switch 2 and press X (Install exFAT via LAN).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 280, 28, draw::WHITE,
+                    "3. Switch 2 discovers Switch 1 automatically over the Local AP and begins downloading.",
+                    body_w, 38, 3);
+            } else {
+                draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Step 4: Stream & Apply exFAT", true);
+                draw_wrapped(cx + 48, body_y + 60, 28, draw::WHITE,
+                    "1. Switch 1 streams the ~5.04 MB signed exFAT driver directly to Switch 2 over TCP 55556 (takes only a few seconds).",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 172, 28, draw::WHITE,
+                    "2. When Transfer OK! appears on Switch 2, press A on Switch 2 to flash BootImagePackageExFat via the official updater.",
+                    body_w, 38, 3);
+                draw_wrapped(cx + 48, body_y + 280, 28, draw::WHITE,
+                    "3. Reboot Switch 2 and your exFAT microSD Express cards will now work offline.",
+                    body_w, 38, 3);
+            }
+        } else {
+            draw::text(cx + 48, body_y, 34, draw::ACCENT2, "Switch 2 & Switch 1 Setup + Safety", true);
+            draw_wrapped(cx + 48, body_y + 56, 26, draw::WHITE,
+                "- Switch 2 (23.0.1 kaiHEN): Boot from a temporary FAT32 card with only sdmc:/switch/nx2-exfat-installer.nro (no keys or firmware).",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 138, 26, draw::WHITE,
+                "- Switch 1 Host Files: prod.keys (Lockpick_RCM_PRO on HOS 20+) + EITHER sdmc:/switch/Speed7/exfat/ (~5 MB) OR NX2_23_0_1/.",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 220, 26, draw::WHITE,
+                "- Nintendo Blocked Automatically: Speed7's Local AP has no internet uplink and blocks Nintendo domains while passing connection checks.",
+                body_w, 35, 2);
+            draw_wrapped(cx + 48, body_y + 302, 26, draw::WHITE,
+                "- Official Updater Path: BootImagePackageExFat (040000000000081b) is Nintendo-signed and installed cleanly through ns:su.",
+                body_w, 35, 2);
+        }
+        Hint hints[] = {{ACT_LEFT, "Switch page"}, {ACT_CIRCLE, "Close"}};
+        draw_bottom(hints, 2);
+        return;
+    }
     WizardStep exp_step = g_wiz_step;
     if (g_wiz_preview_idx >= 0) {
         exp_step = (g_wiz_preview_idx < 4) ? WIZ_CONNECT
@@ -4046,7 +4242,7 @@ void draw_explain_modal(void) {
             "Built-in DNS Protection: While connected to Speed7's Hotspot, Nintendo telemetry/update domains are blocked automatically while connection-test checks pass locally.",
             body_w, 36, 3) + hgap;
         draw_wrapped(cx + 48, hy, 27, draw::TEXT,
-            "Controls & Other Tools: Press L or R to preview all stages of every SpeedUI step (read-only). Press ZL or ZR to open Original Tools and cycle through them.",
+            "Controls & Other Tools: Press L or R to preview all stages of every SpeedUI step (read-only). Press ZL or ZR to open Additional Tools and cycle through them.",
             body_w, 36, 4);
     }
     Hint hints[] = {{ACT_LEFT, "Switch page"}, {ACT_CIRCLE, "Close"}};
@@ -4059,13 +4255,13 @@ void draw_tools_intro_modal(void) {
     draw::panel(cx, cy, cw, ch);
     draw::frame(cx, cy, cw, ch, draw::ACCENT, 20, 2.4f);
 
-    draw::text(cx + 48, cy + 30, 46, draw::ACCENT2, "Original Tools", true);
+    draw::text(cx + 48, cy + 30, 46, draw::ACCENT2, "Additional Tools", true);
     draw::text(cx + 48, cy + 84, 25, draw::MUTED,
                "Select or tap a tool to open it, or press ZL / ZR to cycle tools.");
     draw::rect(cx + 48, cy + 124, cw - 96, 2, draw::LINE, 0);
 
     struct ToolInfo { const char *name; const char *badge; const char *desc; ImU32 accent; };
-    static const ToolInfo tools[5] = {
+    static const ToolInfo tools[7] = {
         {"Civ 7 - LDN Chat Injection", "Local Wireless",
          "Manually scan for a Civ 7 lobby, join it, and inject RemoteJSLoader into chat.",
          IM_COL32(217, 182, 94, 255)},
@@ -4081,14 +4277,20 @@ void draw_tools_intro_modal(void) {
         {"Live Input", "USB Cable",
          "On-screen keyboard and gamepad, Joy-Con pass-through, and script recording.",
          IM_COL32(47, 140, 255, 255)},
+        {"Switch 2 Firmware Updater", "LDN Host (23.0.1)",
+         "Update a stock Switch 2 (<23.0.1 -> 23.0.1) offline via Local Version Matching.",
+         IM_COL32(255, 196, 64, 255)},
+        {"Switch 2 exFAT Installer", "Local AP Host",
+         "Host an offline Local AP to stream the ~5 MB 23.0.1 exFAT driver to Switch 2.",
+         IM_COL32(255, 130, 90, 255)},
     };
 
-    float gx = cx + 48, gy = cy + 146, gapX = 24, gapY = 18;
+    float gx = cx + 48, gy = cy + 136, gapX = 24, gapY = 12;
     float innerW = cw - 96;
-    float cardW = (innerW - gapX) * 0.5f, cardH = 192;
-    for (int i = 0; i < 5; i++) {
+    float cardW = (innerW - gapX) * 0.5f, cardH = 156;
+    for (int i = 0; i < 7; i++) {
         int col = i % 2, row = i / 2;
-        float x = (i == 4) ? (gx + (innerW - cardW) * 0.5f) : (gx + col * (cardW + gapX));
+        float x = (i == 6) ? (gx + (innerW - cardW) * 0.5f) : (gx + col * (cardW + gapX));
         float y = gy + row * (cardH + gapY);
         const ToolInfo &t = tools[i];
         bool sel = (i == g_tools_intro_sel);
@@ -4096,19 +4298,19 @@ void draw_tools_intro_modal(void) {
 
         draw::rect(x, y, cardW, cardH, sel ? draw::SEL : draw::PANEL2, 16);
         draw::frame(x, y, cardW, cardH, sel ? t.accent : draw::LINE, 16, sel ? 2.6f : 1.5f);
-        draw::dl()->AddRectFilled(ImVec2(x + 2, y + 18), ImVec2(x + 7, y + cardH - 18), t.accent, 2);
+        draw::dl()->AddRectFilled(ImVec2(x + 2, y + 16), ImVec2(x + 7, y + cardH - 16), t.accent, 2);
 
-        ImVec2 bs = draw::text_size(20, t.badge, true);
-        float bw = bs.x + 24, bx = x + cardW - 22 - bw;
-        draw::rect(bx, y + 22, bw, 32, (t.accent & 0x00FFFFFFu) | (40u << 24), 8);
-        draw::text(bx + 12, y + 26, 20, t.accent, t.badge, true);
+        ImVec2 bs = draw::text_size(19, t.badge, true);
+        float bw = bs.x + 22, bx = x + cardW - 20 - bw;
+        draw::rect(bx, y + 16, bw, 30, (t.accent & 0x00FFFFFFu) | (40u << 24), 8);
+        draw::text(bx + 11, y + 20, 19, t.accent, t.badge, true);
 
-        draw::text_clip(x + 28, y + 22, 30, sel ? draw::WHITE : draw::TEXT, t.name, bx - (x + 40), true);
-        draw_wrapped(x + 28, y + 72, 23, sel ? draw::TEXT : draw::MUTED, t.desc, cardW - 56, 31, 3);
+        draw::text_clip(x + 26, y + 16, 28, sel ? draw::WHITE : draw::TEXT, t.name, bx - (x + 36), true);
+        draw_wrapped(x + 26, y + 58, 21, sel ? draw::TEXT : draw::MUTED, t.desc, cardW - 52, 27, 2);
 
         const char *openLbl = "Open >";
-        float ow = draw::text_size(22, openLbl, true).x;
-        draw::text(x + cardW - 24 - ow, y + cardH - 36, 22, sel ? t.accent : draw::MUTED, openLbl, true);
+        float ow = draw::text_size(21, openLbl, true).x;
+        draw::text(x + cardW - 22 - ow, y + cardH - 32, 21, sel ? t.accent : draw::MUTED, openLbl, true);
     }
 
     float rowY = cy + ch - 110, rowH = 74;
@@ -4433,6 +4635,504 @@ static void draw_wizard_preview(int idx) {
     draw_bottom(hints, 2);
 }
 
+static Rect g_nx2_preset_rects[4];
+static Rect g_nx2_primary_rect;
+static Rect g_nx2_sec_rect;
+static Rect g_nx2_help_rect;
+
+static void nx2_select_preset(int idx) {
+    int n = nx2_carrier_count();
+    if (idx < 0) idx = n - 1;
+    if (idx >= n) idx = 0;
+    g_nx2_carrier_idx = idx;
+    const Nx2CarrierPreset *p = nx2_carrier_get(idx);
+    nx2_set_carrier(p->title_id, p->version, p->display_ver);
+}
+
+static void nx2_prompt_custom_tid(void) {
+    char buf[32] = "0100C3601518C000";
+    if (ask_text("Custom Carrier Title ID", "16-char hex Title ID (e.g. 0100C3601518C000)", buf, buf, sizeof(buf))) {
+        uint64_t tid = strtoull(buf, NULL, 16);
+        if (tid != 0) {
+            nx2_set_carrier(tid, 983040u, "1.1.0");
+            set_toast("Carrier TID set to %016llX", (unsigned long long)tid);
+        }
+    }
+}
+
+static void draw_nx2_preview_badge(float lx, float lw, float py0, int idx, int total, const char *stage_name) {
+    char btxt[96];
+    snprintf(btxt, sizeof(btxt), "PREVIEW (%d/%d): %s", idx + 1, total, stage_name);
+    ImVec2 ts = draw::text_size(20, btxt, true);
+    float bw = ts.x + 28, bx = lx + lw - 32 - bw;
+    draw::rect(bx, py0 + 24, bw, 36, IM_COL32(66, 52, 22, 255), 10);
+    draw::frame(bx, py0 + 24, bw, 36, draw::ACCENT2, 10, 1.5f);
+    draw::text(bx + 14, py0 + 30, 20, draw::ACCENT2, btxt, true);
+}
+
+static void draw_nx2_fw_view(const Nx2Status &st, bool is_preview, int prev_idx) {
+    using namespace ldnui;
+    static const char *labels[4] = {"1. Prepare", "2. Verify", "3. LDN Lobby", "4. Update"};
+    static const char *pnames[6] = {
+        "Ready & Carrier", "Verifying SHA-256", "LDN Lobby Live",
+        "Switch 2 Joined", "Streaming 23.0.1", "Missing Files Error"
+    };
+
+    bool active_view = st.running || st.done_ok || st.has_error;
+    int step = 1;
+    if (active_view) {
+        if (st.verifying) step = 2;
+        else if (st.bytes_total > 0 || st.done_ok) step = 4;
+        else if (!st.has_error) step = 3;
+        else step = 2;
+    }
+
+    const char *subs[4] = {nullptr, nullptr, nullptr, nullptr};
+    if (is_preview && prev_idx >= 0 && prev_idx < NX2_FW_PREV_COUNT) {
+        static const int kSubI[NX2_FW_PREV_COUNT] = {1, 1, 1, 2, 1, 2};
+        static const int kSubN[NX2_FW_PREV_COUNT] = {1, 2, 2, 2, 1, 2};
+        static char ptag[24];
+        snprintf(ptag, sizeof(ptag), "stage %d/%d", kSubI[prev_idx], kSubN[prev_idx]);
+        subs[step - 1] = ptag;
+    }
+
+    float sx = MARGIN, sw = W - 2 * MARGIN;
+    float py0 = stepper_n(sx, CONTENT_Y, sw, 4, labels, subs, step) + 18;
+    float ph = H - BOTTOM - py0 - 16;
+    float lw = 1140, lx = MARGIN, rx = MARGIN + lw + COL_GAP, rw = W - MARGIN - rx;
+
+    for (int i = 0; i < 4; i++) g_nx2_preset_rects[i] = Rect{};
+    g_nx2_primary_rect = g_nx2_sec_rect = g_nx2_help_rect = Rect{};
+
+    draw::panel(lx, py0, lw, ph);
+    draw::panel(rx, py0, rw, ph);
+
+    if (!active_view) {
+        draw::text(lx + 32, py0 + 24, 34, draw::TEXT, "Switch 2 Firmware Updater", true);
+        if (is_preview) draw_nx2_preview_badge(lx, lw, py0, prev_idx, NX2_FW_PREV_COUNT, pnames[prev_idx]);
+
+        bool title_override = (!is_preview && appletGetAppletType() == AppletType_Application);
+        float by = py0 + 78;
+        draw::rect(lx + 28, by, lw - 56, 62, title_override ? IM_COL32(90, 36, 44, 255) : IM_COL32(28, 66, 52, 255), 12);
+        draw::frame(lx + 28, by, lw - 56, 62, title_override ? draw::ERR : draw::OK, 12, 1.8f);
+        draw::text_clip(lx + 48, by + 17, 24, title_override ? draw::ERR : draw::OK,
+                        title_override ? "Title Override detected - reopen Speed7 from Album (Applet Mode) to avoid 0xc2cb."
+                                       : "Applet Mode OK - ready to host offline 23.0.1 LDN update (NX2Updater).",
+                        lw - 96, true);
+
+        draw::text(lx + 32, by + 84, 24, draw::ACCENT2, "SELECT CARRIER GAME (INSTALLED ON SWITCH 2):", true);
+        uint64_t cur_tid = 0; uint32_t cur_ver = 0; char cur_disp[16] = "";
+        nx2_get_carrier(&cur_tid, &cur_ver, cur_disp, sizeof(cur_disp));
+
+        int n = nx2_carrier_count();
+        bool matched_preset = false;
+        for (int i = 0; i < n && i < 4; i++) {
+            const Nx2CarrierPreset *p = nx2_carrier_get(i);
+            bool sel = (p->title_id == cur_tid);
+            if (sel) matched_preset = true;
+            Rect r{lx + 28, by + 124 + i * 86, lw - 56, 74};
+            g_nx2_preset_rects[i] = r;
+            row_frame(r, sel, sel);
+            char tidstr[32];
+            snprintf(tidstr, sizeof(tidstr), "%016llX", (unsigned long long)p->title_id);
+            float tw = draw::text_size(22, tidstr, true).x;
+            draw::text_clip(r.x + 24, r.y + 21, 28, sel ? draw::WHITE : draw::TEXT, p->name, r.w - tw - 68, true);
+            draw::dl()->AddText(platform::font_mono, 22, ImVec2(r.x + r.w - 24 - tw, r.y + 24),
+                                sel ? draw::ACCENT2 : draw::MUTED, tidstr);
+        }
+
+        char cnote[160];
+        if (!matched_preset) {
+            snprintf(cnote, sizeof(cnote), "Active Custom Title ID: %016llX  (Switch 1 does NOT need this game installed)",
+                     (unsigned long long)cur_tid);
+        } else {
+            snprintf(cnote, sizeof(cnote), "Switch 1 does NOT need the carrier game installed. Press Y for a custom Title ID.");
+        }
+        draw::text_clip(lx + 32, py0 + ph - 48, 22, matched_preset ? draw::MUTED : draw::ACCENT2, cnote, lw - 64, true);
+
+        static Nx2Prereqs fw_pr = {};
+        static uint64_t fw_pr_at = 0;
+        if (!is_preview && (fw_pr_at == 0 || ticks_ms() - fw_pr_at > 1500)) {
+            nx2_check_prereqs(false, &fw_pr);
+            fw_pr_at = ticks_ms();
+        }
+        bool ok_app = is_preview ? true : !title_override;
+        bool ok_key = is_preview ? true : fw_pr.has_prod_keys;
+        bool ok_fw  = is_preview ? true : fw_pr.has_fw_dir;
+
+        draw::text(rx + 28, py0 + 24, 28, draw::ACCENT2, "SWITCH 1 REQUIREMENTS", true);
+        auto req_row = [&](float y, bool ok, const char *name, const char *path_hint) {
+            draw::rect(rx + 28, y, rw - 56, 76, draw::PANEL2, 12);
+            draw::frame(rx + 28, y, rw - 56, 76, ok ? draw::OK : draw::ERR, 12, 1.8f);
+            const char *badge = ok ? "OK" : "MISSING";
+            float bw = draw::text_size(20, badge, true).x + 22;
+            draw::rect(rx + rw - 42 - bw, y + 12, bw, 28, ok ? IM_COL32(36, 92, 70, 255) : IM_COL32(96, 34, 42, 255), 7);
+            draw::text(rx + rw - 31 - bw, y + 15, 20, ok ? draw::OK : draw::ERR, badge, true);
+            draw::text(rx + 42, y + 10, 25, draw::WHITE, name, true);
+            draw::text_clip(rx + 42, y + 44, 19, ok ? draw::OK : draw::MUTED, path_hint, rw - 84);
+        };
+        req_row(py0 + 70,  ok_app, "Applet Mode (Album)", ok_app ? "Running in Applet Mode" : "Reopen from Album (not R + Game)");
+        req_row(py0 + 158, ok_key, "Switch 1 prod.keys",  ok_key ? (is_preview ? "sdmc:/switch/prod.keys" : fw_pr.keys_path) : "Place in sdmc:/switch/prod.keys");
+        req_row(py0 + 246, ok_fw,  "23.0.1 Firmware",     ok_fw  ? (is_preview ? "sdmc:/switch/Speed7/firmwares/NX2_23_0_1" : fw_pr.fw_path) : "Place in Speed7/firmwares/NX2_23_0_1/");
+
+        draw_wrapped(rx + 28, py0 + 340, 22, draw::WHITE,
+            "Switch 2 (<23.0.1): clear saved Wi-Fi, Airplane Mode OFF.", rw - 56, 30, 2);
+
+        g_nx2_primary_rect = {rx + 28, py0 + ph - 304, rw - 56, 94};
+        draw_big_btn(g_nx2_primary_rect, ACT_CROSS, "Start Firmware Server", true, ok_app && ok_key && ok_fw);
+        g_nx2_sec_rect = {rx + 28, py0 + ph - 194, rw - 56, 76};
+        draw_big_btn(g_nx2_sec_rect, ACT_SQUARE, "Custom Title ID", false);
+        g_nx2_help_rect = {rx + 28, py0 + ph - 102, rw - 56, 76};
+        draw_big_btn(g_nx2_help_rect, ACT_TRIANGLE, "Explain This Step", false);
+
+        if (is_preview) {
+            Hint hints[] = {{ACT_TRIANGLE, "Explain"}, {ACT_CIRCLE, "Exit preview"}};
+            draw_bottom(hints, 2);
+        } else {
+            Hint hints[] = {{ACT_UP, "Carrier"}, {ACT_CROSS, "Start"}, {ACT_SQUARE, "Custom TID"}, {ACT_TRIANGLE, "Explain"}};
+            draw_bottom(hints, 4);
+        }
+        return;
+    }
+
+    // Active / Result / Error view
+    draw::text(lx + 32, py0 + 24, 34, draw::TEXT, "Switch 2 Firmware Updater", true);
+    if (is_preview) draw_nx2_preview_badge(lx, lw, py0, prev_idx, NX2_FW_PREV_COUNT, pnames[prev_idx]);
+
+    ImU32 scol = st.has_error ? draw::ERR : (st.done_ok || st.ready_to_trigger) ? draw::OK : draw::ACCENT2;
+    draw::rect(lx + 28, py0 + 78, lw - 56, 86, draw::PANEL2, 14);
+    draw::frame(lx + 28, py0 + 78, lw - 56, 86, scol, 14, 2.0f);
+    if (st.running && !st.done_ok) draw::spinner(lx + 62, py0 + 121, 16, scol);
+    else draw::dl()->AddCircleFilled(ImVec2(lx + 62, py0 + 121), 11, scol, 20);
+    draw::text_clip(lx + 96, py0 + 106, 27, scol, st.status, lw - 136, true);
+
+    float logy = py0 + 186;
+    if (st.bytes_total > 0) {
+        float pct = (float)st.bytes_done / (float)st.bytes_total;
+        if (pct > 1.0f) pct = 1.0f;
+        draw::rect(lx + 28, logy, lw - 56, 28, draw::PANEL2, 14);
+        draw::rect(lx + 28, logy, (lw - 56) * pct, 28, draw::OK, 14);
+        char pb[96];
+        snprintf(pb, sizeof(pb), "%.1f / %.1f MB (%.1f%%)  |  %u files sent",
+                 st.bytes_done / (1024.0 * 1024.0), st.bytes_total / (1024.0 * 1024.0),
+                 pct * 100.0f, (unsigned)st.files_served);
+        draw::text(lx + 32, logy + 38, 22, draw::MUTED, pb, true);
+        logy += 80;
+    }
+
+    static char fw_log[4096];
+    if (is_preview) {
+        snprintf(fw_log, sizeof(fw_log),
+                 prev_idx == 1 ? "Checking SHA-256: 64/142 NCAs (342.5 / 812.0 MB)...\n"
+                 : prev_idx == 2 ? "Firmware VALIDATED: 142 NCAs SHA-256 OK!\nLDN AP LIVE! Host IP=169.254.1.1 (NX2Updater)\nlcs: LcsHost TCP server listening on port 55555\n"
+                 : prev_idx == 3 ? "lcs: Switch 2 connected (169.254.1.2)\nlcs: JOIN nick='Switch2' client ver=0x16050000\nlcs: Lobby ready! Press [A] to trigger Switch 2 update.\n"
+                 : prev_idx == 4 ? "lcs: Sent msg 0x10 (SystemUpdate trigger -> 169.254.1.1:55556)!\nnim: Switch 2 connected (169.254.1.2)\nnim: [78] sent 4194304 B (462.4 / 812.0 MB)\n"
+                                 : "Missing NX2_23_0_1 firmware folder!\nExpected: sdmc:/switch/nx2-local-updater/firmwares/NX2_23_0_1/\n      or: sdmc:/switch/Speed7/firmwares/NX2_23_0_1/\n");
+    } else {
+        nx2_get_log(fw_log, sizeof(fw_log));
+    }
+    draw::rect(lx + 28, logy, lw - 56, (py0 + ph - 24) - logy, IM_COL32(10, 16, 28, 255), 12);
+    draw::frame(lx + 28, logy, lw - 56, (py0 + ph - 24) - logy, draw::LINE, 12, 1.2f);
+    log_tail(lx + 42, logy + 18, lw - 84, fw_log, 6);
+
+    draw::text(rx + 28, py0 + 24, 28, draw::ACCENT2, "ON SWITCH 2", true);
+    if (st.ready_to_trigger) {
+        float sy2 = py0 + 74;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::OK, "Switch 2 is in the lobby!", rw - 56, 38, 2) + 16;
+        draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "Press A below to trigger the update, then confirm the popup on Switch 2.", rw - 56, 38, 4);
+    } else if (st.has_error) {
+        draw_wrapped(rx + 28, py0 + 74, 27, draw::WHITE,
+            "Check the missing path in the log on the left, copy the files to your Switch 1 SD card, and press B to return.",
+            rw - 56, 38, 6);
+    } else {
+        float sy2 = py0 + 74;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "1. Highlight your carrier game on Switch 2 HOME Menu.", rw - 56, 37, 3) + 16;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "2. Press + -> Software Update -> Match Version with Local Users.", rw - 56, 37, 3) + 16;
+        draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "3. Join NX2Updater.", rw - 56, 37, 2);
+    }
+
+    if (st.ready_to_trigger) {
+        g_nx2_primary_rect = {rx + 28, py0 + ph - 304, rw - 56, 94};
+        draw_big_btn(g_nx2_primary_rect, ACT_CROSS, "Trigger Switch 2 Update", true, true);
+    }
+    g_nx2_help_rect = {rx + 28, py0 + ph - 194, rw - 56, 76};
+    draw_big_btn(g_nx2_help_rect, ACT_TRIANGLE, "Explain This Step", false);
+    g_nx2_sec_rect = {rx + 28, py0 + ph - 102, rw - 56, 76};
+    draw_big_btn(g_nx2_sec_rect, ACT_CIRCLE, st.running ? "Stop Server" : "Back", false);
+
+    if (is_preview) {
+        Hint hints[] = {{ACT_TRIANGLE, "Explain"}, {ACT_CIRCLE, "Exit preview"}};
+        draw_bottom(hints, 2);
+    } else {
+        Hint hints[] = {
+            {st.ready_to_trigger ? ACT_CROSS : ACT_NONE, st.ready_to_trigger ? "Trigger Update" : ""},
+            {ACT_TRIANGLE, "Explain"},
+            {ACT_CIRCLE, st.running ? "Stop" : "Back"}
+        };
+        draw_bottom(hints, 3);
+    }
+}
+
+void draw_nx2_fw(const Seed7AppSnapshot &s, const UsbCompositeStatus *u) {
+    (void)s; (void)u;
+    if (g_nx2_fw_preview >= 0) {
+        Nx2Status mock = {};
+        mock.mode = NX2_MODE_HOST_LDN;
+        if (g_nx2_fw_preview == 1) {
+            mock.running = true; mock.verifying = true;
+            snprintf(mock.status, sizeof(mock.status), "Verifying full NX2_23_0_1 SHA-256...");
+        } else if (g_nx2_fw_preview == 2) {
+            mock.running = true;
+            snprintf(mock.status, sizeof(mock.status), "LDN Lobby Live (NX2Updater) - Join on Switch 2");
+        } else if (g_nx2_fw_preview == 3) {
+            mock.running = true; mock.ready_to_trigger = true; mock.client_connected = true;
+            snprintf(mock.status, sizeof(mock.status), "Switch 2 joined! Press [A] to trigger update");
+        } else if (g_nx2_fw_preview == 4) {
+            mock.running = true; mock.client_connected = true;
+            mock.bytes_done = 484861542ULL; mock.bytes_total = 851443712ULL; mock.files_served = 78;
+            snprintf(mock.status, sizeof(mock.status), "Streaming 23.0.1 firmware to Switch 2...");
+        } else if (g_nx2_fw_preview == 5) {
+            mock.has_error = true;
+            snprintf(mock.status, sizeof(mock.status), "Missing NX2_23_0_1 firmware folder");
+        }
+        draw_nx2_fw_view(mock, true, g_nx2_fw_preview);
+        return;
+    }
+    Nx2Status st;
+    nx2_get_status(&st);
+    if (st.mode != NX2_MODE_HOST_LDN && st.mode != NX2_MODE_IDLE) memset(&st, 0, sizeof(st));
+    draw_nx2_fw_view(st, false, -1);
+}
+
+static void draw_nx2_exfat_view(const Nx2Status &st, bool is_preview, int prev_idx) {
+    using namespace ldnui;
+    static const char *labels[4] = {"1. Prepare", "2. Verify (~5 MB)", "3. Local AP", "4. Stream"};
+    static const char *pnames[5] = {
+        "Ready to Start", "Fast exFAT Check", "Local AP Live", "Streaming exFAT", "Transfer Complete"
+    };
+
+    bool active_view = st.running || st.done_ok || st.has_error;
+    int step = 1;
+    if (active_view) {
+        if (st.verifying) step = 2;
+        else if (st.bytes_total > 0 || st.done_ok) step = 4;
+        else if (!st.has_error) step = 3;
+        else step = 2;
+    }
+
+    const char *subs[4] = {nullptr, nullptr, nullptr, nullptr};
+    if (is_preview && prev_idx >= 0 && prev_idx < NX2_EXFAT_PREV_COUNT) {
+        static const int kSubI[NX2_EXFAT_PREV_COUNT] = {1, 1, 1, 1, 2};
+        static const int kSubN[NX2_EXFAT_PREV_COUNT] = {1, 1, 1, 2, 2};
+        static char ptag[24];
+        snprintf(ptag, sizeof(ptag), "stage %d/%d", kSubI[prev_idx], kSubN[prev_idx]);
+        subs[step - 1] = ptag;
+    }
+
+    float sx = MARGIN, sw = W - 2 * MARGIN;
+    float py0 = stepper_n(sx, CONTENT_Y, sw, 4, labels, subs, step) + 18;
+    float ph = H - BOTTOM - py0 - 16;
+    float lw = 1140, lx = MARGIN, rx = MARGIN + lw + COL_GAP, rw = W - MARGIN - rx;
+
+    g_nx2_primary_rect = g_nx2_sec_rect = g_nx2_help_rect = Rect{};
+
+    draw::panel(lx, py0, lw, ph);
+    draw::panel(rx, py0, rw, ph);
+
+    if (!active_view) {
+        draw::text(lx + 32, py0 + 24, 34, draw::TEXT, "Switch 2 exFAT Installer", true);
+        if (is_preview) draw_nx2_preview_badge(lx, lw, py0, prev_idx, NX2_EXFAT_PREV_COUNT, pnames[prev_idx]);
+
+        draw::text(lx + 32, py0 + 78, 25, draw::ACCENT2, "Offline Local AP Helper (No Wi-Fi Router Needed)", true);
+        draw_wrapped(lx + 32, py0 + 124, 25, draw::TEXT,
+            "1. Switch 1 runs a fast ~1-second check on only the ~5 MB exFAT driver (BootImagePackageExFat).",
+            lw - 64, 34, 2);
+        draw_wrapped(lx + 32, py0 + 206, 25, draw::TEXT,
+            "2. Switch 1 creates its private Speed7 Local AP that blocks Nintendo servers automatically.",
+            lw - 64, 34, 2);
+        draw_wrapped(lx + 32, py0 + 288, 25, draw::TEXT,
+            "3. Connect your 23.0.1 Switch 2 to the Local AP, open nx2-exfat-installer.nro under kaiHEN, and press X.",
+            lw - 64, 34, 2);
+
+        float cy = py0 + 382;
+        draw::rect(lx + 28, cy, lw - 56, 128, IM_COL32(28, 66, 52, 255), 16);
+        draw::frame(lx + 28, cy, lw - 56, 128, draw::OK, 16, 1.8f);
+        draw::text(lx + 52, cy + 20, 26, draw::OK, "No Firmware or Keys Needed on Switch 2!", true);
+        draw_wrapped(lx + 52, cy + 58, 22, draw::TEXT,
+            "Your Switch 2 only needs nx2-exfat-installer.nro on its FAT32 SD card. Switch 1 signs and streams the ~5 MB exFAT driver directly over the Local AP.",
+            lw - 104, 30, 2);
+
+        static Nx2Prereqs ex_pr = {};
+        static uint64_t ex_pr_at = 0;
+        if (!is_preview && (ex_pr_at == 0 || ticks_ms() - ex_pr_at > 1500)) {
+            nx2_check_prereqs(true, &ex_pr);
+            ex_pr_at = ticks_ms();
+        }
+        bool ok_key = is_preview ? true : ex_pr.has_prod_keys;
+        bool ok_ex  = is_preview ? true : ex_pr.has_fw_dir;
+
+        draw::text(rx + 28, py0 + 24, 28, draw::ACCENT2, "SWITCH 1 REQUIREMENTS", true);
+        auto ex_req_row = [&](float y, bool ok, const char *name, const char *path_hint) {
+            draw::rect(rx + 28, y, rw - 56, 92, draw::PANEL2, 12);
+            draw::frame(rx + 28, y, rw - 56, 92, ok ? draw::OK : draw::ERR, 12, 1.8f);
+            const char *badge = ok ? "OK" : "MISSING";
+            float bw = draw::text_size(20, badge, true).x + 22;
+            draw::rect(rx + rw - 42 - bw, y + 14, bw, 28, ok ? IM_COL32(36, 92, 70, 255) : IM_COL32(96, 34, 42, 255), 7);
+            draw::text(rx + rw - 31 - bw, y + 17, 20, ok ? draw::OK : draw::ERR, badge, true);
+            draw::text(rx + 42, y + 12, 26, draw::WHITE, name, true);
+            draw::text_clip(rx + 42, y + 52, 20, ok ? draw::OK : draw::MUTED, path_hint, rw - 84);
+        };
+        ex_req_row(py0 + 76,  ok_key, "Switch 1 prod.keys",
+                   ok_key ? (is_preview ? "sdmc:/switch/prod.keys" : ex_pr.keys_path) : "Place in sdmc:/switch/prod.keys");
+        ex_req_row(py0 + 186, ok_ex,  "exFAT or 23.0.1 Folder",
+                   ok_ex  ? (is_preview ? "sdmc:/switch/Speed7/exfat" : ex_pr.fw_path) : "Speed7/exfat/ (~5 MB) or NX2_23_0_1/");
+
+        draw_wrapped(rx + 28, py0 + 300, 24, draw::WHITE,
+            "Switch 2 (23.0.1 kaiHEN) only needs nx2-exfat-installer.nro on its FAT32 card.",
+            rw - 56, 34, 3);
+
+        g_nx2_primary_rect = {rx + 28, py0 + ph - 214, rw - 56, 94};
+        draw_big_btn(g_nx2_primary_rect, ACT_CROSS, "Start exFAT Local AP", true, ok_key && ok_ex);
+        g_nx2_help_rect = {rx + 28, py0 + ph - 102, rw - 56, 76};
+        draw_big_btn(g_nx2_help_rect, ACT_TRIANGLE, "Explain This Step", false);
+
+        if (is_preview) {
+            Hint hints[] = {{ACT_TRIANGLE, "Explain"}, {ACT_CIRCLE, "Exit preview"}};
+            draw_bottom(hints, 2);
+        } else {
+            Hint hints[] = {{ACT_CROSS, "Start Local AP"}, {ACT_TRIANGLE, "Explain"}};
+            draw_bottom(hints, 2);
+        }
+        return;
+    }
+
+    // Active / Result / Error view
+    draw::text(lx + 32, py0 + 24, 34, draw::TEXT, "Switch 2 exFAT Installer", true);
+    if (is_preview) draw_nx2_preview_badge(lx, lw, py0, prev_idx, NX2_EXFAT_PREV_COUNT, pnames[prev_idx]);
+
+    ImU32 scol = st.has_error ? draw::ERR : st.done_ok ? draw::OK : draw::ACCENT2;
+    draw::rect(lx + 28, py0 + 76, lw - 56, 82, draw::PANEL2, 14);
+    draw::frame(lx + 28, py0 + 76, lw - 56, 82, scol, 14, 2.0f);
+    if (st.running && !st.done_ok) draw::spinner(lx + 62, py0 + 117, 15, scol);
+    else draw::dl()->AddCircleFilled(ImVec2(lx + 62, py0 + 117), 11, scol, 20);
+    draw::text_clip(lx + 96, py0 + 103, 26, scol, st.status, lw - 136, true);
+
+    float cy = py0 + 174;
+    if (st.ap_ssid[0]) {
+        draw::rect(lx + 28, cy, lw - 56, 126, draw::PANEL2, 14);
+        draw::frame(lx + 28, cy, lw - 56, 126, st.client_connected ? draw::OK : draw::ACCENT, 14, 2.0f);
+        draw::text(lx + 52, cy + 16, 20, draw::MUTED, "LOCAL AP WI-FI (SSID)", true);
+        draw::text(lx + 52, cy + 44, 36, draw::WHITE, st.ap_ssid, true);
+        draw::text(lx + 420, cy + 16, 20, draw::MUTED, "PASSWORD", true);
+        draw::text(lx + 420, cy + 44, 36, draw::ACCENT2, st.ap_pass, true);
+        draw::text(lx + 770, cy + 16, 20, draw::MUTED, "HOST IP", true);
+        draw::text(lx + 770, cy + 48, 30, draw::OK, st.ap_ip, true);
+        cy += 142;
+    }
+    if (st.bytes_total > 0) {
+        float pct = (float)st.bytes_done / (float)st.bytes_total;
+        if (pct > 1.0f) pct = 1.0f;
+        draw::rect(lx + 28, cy, lw - 56, 26, draw::PANEL2, 13);
+        draw::rect(lx + 28, cy, (lw - 56) * pct, 26, draw::OK, 13);
+        char pb[96];
+        snprintf(pb, sizeof(pb), "%.2f / %.2f MB (%.1f%%)",
+                 st.bytes_done / (1024.0 * 1024.0), st.bytes_total / (1024.0 * 1024.0), pct * 100.0f);
+        draw::text(lx + 32, cy + 34, 22, draw::MUTED, pb, true);
+        cy += 74;
+    }
+
+    static char ex_log[4096];
+    if (is_preview) {
+        snprintf(ex_log, sizeof(ex_log),
+                 prev_idx == 1 ? "Verifying exFAT integrity (2 metas, 2 content NCAs, 5.04 MB)...\nChecking SHA-256: 2/2 NCAs (5.0 / 5.0 MB)...\n"
+                 : prev_idx == 2 ? "exFAT package VALIDATED: 2 sub-metas + 2 content NCAs (5.04 MB) SHA-256 OK!\nLocal AP exFAT Server live on 192.168.0.1 (Speed7 / speed7ap)\n"
+                 : prev_idx == 3 ? "ap-exfat: discovery reply sent to Switch 2\nap-exfat: Switch 2 handshake OK -> RDY0 sent\nnim: Switch 2 connected (192.168.0.2)\n"
+                                 : "nim: Exit received (metas=2 files=2 bytes=5284823)\nTransfer OK! Confirm apply on Switch 2.\n");
+    } else {
+        nx2_get_log(ex_log, sizeof(ex_log));
+    }
+    draw::rect(lx + 28, cy, lw - 56, (py0 + ph - 24) - cy, IM_COL32(10, 16, 28, 255), 12);
+    draw::frame(lx + 28, cy, lw - 56, (py0 + ph - 24) - cy, draw::LINE, 12, 1.2f);
+    log_tail(lx + 42, cy + 16, lw - 84, ex_log, 5);
+
+    draw::text(rx + 28, py0 + 24, 28, draw::ACCENT2, "ON SWITCH 2 (23.0.1)", true);
+    if (st.done_ok) {
+        float sy2 = py0 + 76;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::OK, "Transfer complete!", rw - 56, 38, 2) + 18;
+        draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "Press A on Switch 2 to flash the exFAT driver, then reboot Switch 2.", rw - 56, 38, 4);
+    } else if (st.has_error) {
+        draw_wrapped(rx + 28, py0 + 76, 27, draw::WHITE,
+            "Copy prod.keys and either exfat/ (~5 MB) or NX2_23_0_1/ to your Switch 1 SD card, then press B to return.",
+            rw - 56, 38, 6);
+    } else {
+        float sy2 = py0 + 74;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "1. Connect Switch 2 to the Speed7 Wi-Fi on the left (Auto IP & DNS).",
+            rw - 56, 37, 3) + 18;
+        sy2 = draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "2. Launch nx2-exfat-installer.nro under kaiHEN and press X (Install via LAN).",
+            rw - 56, 37, 3) + 18;
+        draw_wrapped(rx + 28, sy2, 27, draw::WHITE,
+            "3. When Transfer OK! appears, press A on Switch 2 to apply and reboot.",
+            rw - 56, 37, 3);
+    }
+
+    g_nx2_help_rect = {rx + 28, py0 + ph - 194, rw - 56, 76};
+    draw_big_btn(g_nx2_help_rect, ACT_TRIANGLE, "Explain This Step", false);
+    g_nx2_sec_rect = {rx + 28, py0 + ph - 102, rw - 56, 76};
+    draw_big_btn(g_nx2_sec_rect, ACT_CIRCLE, st.running ? "Stop Local AP" : "Back", false);
+
+    if (is_preview) {
+        Hint hints[] = {{ACT_TRIANGLE, "Explain"}, {ACT_CIRCLE, "Exit preview"}};
+        draw_bottom(hints, 2);
+    } else {
+        Hint hints[] = {{ACT_TRIANGLE, "Explain"}, {ACT_CIRCLE, st.running ? "Stop" : "Back"}};
+        draw_bottom(hints, 2);
+    }
+}
+
+void draw_nx2_exfat(const Seed7AppSnapshot &s, const UsbCompositeStatus *u) {
+    (void)s; (void)u;
+    if (g_nx2_exfat_preview >= 0) {
+        Nx2Status mock = {};
+        mock.mode = NX2_MODE_HOST_AP_EXFAT;
+        if (g_nx2_exfat_preview == 1) {
+            mock.running = true; mock.verifying = true;
+            snprintf(mock.status, sizeof(mock.status), "Fast SHA-256 check on exFAT package (~5 MB)...");
+        } else if (g_nx2_exfat_preview == 2) {
+            mock.running = true;
+            snprintf(mock.ap_ssid, sizeof(mock.ap_ssid), "Speed7");
+            snprintf(mock.ap_pass, sizeof(mock.ap_pass), "speed7ap");
+            snprintf(mock.ap_ip, sizeof(mock.ap_ip), "192.168.0.1");
+            snprintf(mock.status, sizeof(mock.status), "Local AP Live - Connect Switch 2 & press [X] in exFAT Installer");
+        } else if (g_nx2_exfat_preview == 3) {
+            mock.running = true; mock.client_connected = true;
+            snprintf(mock.ap_ssid, sizeof(mock.ap_ssid), "Speed7");
+            snprintf(mock.ap_pass, sizeof(mock.ap_pass), "speed7ap");
+            snprintf(mock.ap_ip, sizeof(mock.ap_ip), "192.168.0.1");
+            mock.bytes_done = 3145728ULL; mock.bytes_total = 5284823ULL;
+            snprintf(mock.status, sizeof(mock.status), "Switch 2 connected - streaming exFAT driver...");
+        } else if (g_nx2_exfat_preview == 4) {
+            mock.running = true; mock.client_connected = true; mock.done_ok = true;
+            snprintf(mock.ap_ssid, sizeof(mock.ap_ssid), "Speed7");
+            snprintf(mock.ap_pass, sizeof(mock.ap_pass), "speed7ap");
+            snprintf(mock.ap_ip, sizeof(mock.ap_ip), "192.168.0.1");
+            mock.bytes_done = 5284823ULL; mock.bytes_total = 5284823ULL;
+            snprintf(mock.status, sizeof(mock.status), "Transfer OK! Press [A] on Switch 2 to apply & reboot.");
+        }
+        draw_nx2_exfat_view(mock, true, g_nx2_exfat_preview);
+        return;
+    }
+    Nx2Status st;
+    nx2_get_status(&st);
+    if (st.mode != NX2_MODE_HOST_AP_EXFAT && st.mode != NX2_MODE_IDLE) memset(&st, 0, sizeof(st));
+    draw_nx2_exfat_view(st, false, -1);
+}
 void draw_wizard(const Seed7AppSnapshot &s, const UsbCompositeStatus *u) {
     if (g_wiz_preview_idx >= 0) {
         draw_wizard_preview(g_wiz_preview_idx);
@@ -5063,7 +5763,7 @@ void draw_menu() {
         const Row rows[MI_COUNT] = {
             {"Local AP Channel", chv, "2.4 GHz Wi-Fi channel (1, 6, or 11) for Switch 1 Local AP."},
             {"Startup Disclaimer", discv, "Show the risk & agreement prompt when Speed7 launches."},
-            {"Original Tools Popup", toolv, "Show the Original Tools popup on the first ZL/ZR press."},
+            {"Additional Tools Popup", toolv, "Show the Additional Tools popup on the first ZL/ZR press."},
             {"Language", "English", "Only English is available right now."},
             {"About Speed7", "", "What this app is and who it's for."},
             {"Help", "", "How to use Speed7."},
@@ -5089,12 +5789,13 @@ void draw_menu() {
         const char *lines[] = {
             "A Switch 1 homebrew for getting you as fast as possible",
             "from Stock SW2 to kaiHEN.",
+            "And some other features that are nice to have.",
             "",
             "This is a LLM assisted build by StormPrompt.",
             "",
             "Credits:",
             "Fork of Herbrax's Seed7.",
-            "Gezine, s8n, alula, and many others.",
+            "Gezine, s8n, alula, JmpCallPoo, and many others.",
             "",
             "Unofficial and unaffiliated. Trademarks belong to their owners.",
             "",
@@ -5206,7 +5907,7 @@ static void menu_activate(int item) {
             bool skip = !g_tools_intro_skip;
             tools_intro_save_skip(skip);
             if (!skip) g_tools_intro_seen = false;
-            set_toast(skip ? "Original Tools Popup hidden" : "Original Tools Popup will show on ZL/ZR");
+            set_toast(skip ? "Additional Tools Popup hidden" : "Additional Tools Popup will show on ZL/ZR");
             break;
         }
         case MI_LANG: set_toast("Only English is available right now"); break;
@@ -5286,6 +5987,7 @@ void set_tab(Tab t) {
         g_wiz_preview_idx = -1;
     }
     if (g_tab == TAB_ARTEMIS_LOADER) g_seed_done_ack = true;
+    if (g_tab == TAB_NX2_FW || g_tab == TAB_NX2_EXFAT) { nx2_stop(); g_explain_modal = false; g_nx2_fw_preview = -1; g_nx2_exfat_preview = -1; }
     g_tab = t;
     g_ldn_focus = COL_LIST;
     g_ldn_act = 0;
@@ -5333,13 +6035,15 @@ static const char *tab_name(Tab t) {
         case TAB_ARTEMIS_LOADER: return "Seedsow - Artemis";
         case TAB_SEND:           return "Scripts";
         case TAB_LIVE:           return "Live Input";
+        case TAB_NX2_FW:         return "Switch 2 Firmware Updater";
+        case TAB_NX2_EXFAT:      return "Switch 2 exFAT Installer";
     }
     return "SpeedUI";
 }
 
 static void cycle_tool(int dir) {
     static const Tab order[] = {
-        TAB_WIZARD, TAB_LDN, TAB_JS, TAB_ARTEMIS_LOADER, TAB_SEND, TAB_LIVE
+        TAB_WIZARD, TAB_LDN, TAB_JS, TAB_ARTEMIS_LOADER, TAB_SEND, TAB_LIVE, TAB_NX2_FW, TAB_NX2_EXFAT
     };
     static const int N = (int)(sizeof(order) / sizeof(order[0]));
     int cur = 0;
@@ -5468,34 +6172,26 @@ void handle_input(const Input &in, const Seed7AppSnapshot &s) {
     }
     if (g_tools_intro_modal) {
         auto open_orig_tool = [&](int idx) {
-            if (idx < 0 || idx >= 5) return;
+            if (idx < 0 || idx >= 7) return;
             if (g_tools_intro_chk) tools_intro_save_skip(true);
             g_tools_intro_modal = false;
             Tab target = kOrigToolTabs[idx];
             request_tab(target);
             if (g_tab == target) set_toast("%s", tab_name(target));
         };
-        if (in.left) {
-            if (g_tools_intro_sel == 1 || g_tools_intro_sel == 3) g_tools_intro_sel--;
-            else if (g_tools_intro_sel == 0) g_tools_intro_sel = 1;
-            else if (g_tools_intro_sel == 2) g_tools_intro_sel = 3;
-            return;
-        }
-        if (in.right) {
-            if (g_tools_intro_sel == 0 || g_tools_intro_sel == 2) g_tools_intro_sel++;
-            else if (g_tools_intro_sel == 1) g_tools_intro_sel = 0;
-            else if (g_tools_intro_sel == 3) g_tools_intro_sel = 2;
+        if (in.left || in.right) {
+            if (g_tools_intro_sel < 6) g_tools_intro_sel ^= 1;
             return;
         }
         if (in.up) {
-            if (g_tools_intro_sel == 4) g_tools_intro_sel = 2;
+            if (g_tools_intro_sel == 6) g_tools_intro_sel = 4;
             else if (g_tools_intro_sel >= 2) g_tools_intro_sel -= 2;
-            else g_tools_intro_sel = 4;
+            else g_tools_intro_sel = 6;
             return;
         }
         if (in.down) {
-            if (g_tools_intro_sel < 2) g_tools_intro_sel += 2;
-            else if (g_tools_intro_sel < 4) g_tools_intro_sel = 4;
+            if (g_tools_intro_sel < 4) g_tools_intro_sel += 2;
+            else if (g_tools_intro_sel < 6) g_tools_intro_sel = 6;
             else g_tools_intro_sel = 0;
             return;
         }
@@ -5518,7 +6214,7 @@ void handle_input(const Input &in, const Seed7AppSnapshot &s) {
                 if (!g_tools_intro_skip) g_tools_intro_seen = false;
                 return;
             }
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 7; i++) {
                 if (g_tools_intro_card_rects[i].hit(in.tx, in.ty)) {
                     g_tools_intro_sel = i;
                     open_orig_tool(i);
@@ -5593,7 +6289,7 @@ void handle_input(const Input &in, const Seed7AppSnapshot &s) {
     // LDN overlays/modals swallow everything else.
     if (ldn_capture_input(in)) return;
 
-    bool busy_lock = seedsow_busy() ||
+    bool busy_lock = seedsow_busy() || nx2_is_running() ||
                      (g_tab == TAB_JS && remote_js_busy() && remote_js_phase() == RJS_SENDING) ||
                      (g_tab == TAB_WIZARD && g_wiz_preview_idx < 0 &&
                       (ldn_route_injecting() || (remote_js_busy() && remote_js_phase() == RJS_SENDING)));
@@ -5726,6 +6422,62 @@ void handle_input(const Input &in, const Seed7AppSnapshot &s) {
                         }
                     }
                 }
+            }
+            break;
+        }
+        case TAB_NX2_FW: {
+            if (g_nx2_fw_preview >= 0) {
+                if (in.l) g_nx2_fw_preview = (g_nx2_fw_preview + NX2_FW_PREV_COUNT - 1) % NX2_FW_PREV_COUNT;
+                else if (in.r) g_nx2_fw_preview = (g_nx2_fw_preview + 1) % NX2_FW_PREV_COUNT;
+                else if (in.x || (in.touch && g_nx2_help_rect.hit(in.tx, in.ty))) { g_explain_page = 0; g_explain_modal = true; }
+                else if (in.b) g_nx2_fw_preview = -1;
+                break;
+            }
+            if (in.x || (in.touch && g_nx2_help_rect.hit(in.tx, in.ty))) { g_explain_page = 0; g_explain_modal = true; break; }
+            Nx2Status st;
+            nx2_get_status(&st);
+            if (!st.running && (in.l || in.r)) {
+                g_nx2_fw_preview = in.r ? 0 : (NX2_FW_PREV_COUNT - 1);
+                break;
+            }
+            if (!st.running && !st.done_ok && !st.has_error) {
+                if (in.b) { set_tab(TAB_WIZARD); break; }
+                if (in.up) nx2_select_preset(g_nx2_carrier_idx - 1);
+                if (in.down) nx2_select_preset(g_nx2_carrier_idx + 1);
+                if (in.y || (in.touch && g_nx2_sec_rect.hit(in.tx, in.ty))) nx2_prompt_custom_tid();
+                if (in.a || (in.touch && g_nx2_primary_rect.hit(in.tx, in.ty))) nx2_start(NX2_MODE_HOST_LDN);
+                if (in.touch) {
+                    for (int i = 0; i < 4; i++)
+                        if (g_nx2_preset_rects[i].hit(in.tx, in.ty)) { nx2_select_preset(i); break; }
+                }
+            } else {
+                if (st.ready_to_trigger && (in.a || (in.touch && g_nx2_primary_rect.hit(in.tx, in.ty))))
+                    nx2_trigger_update();
+                else if (in.b || (in.touch && g_nx2_sec_rect.hit(in.tx, in.ty)))
+                    nx2_stop();
+            }
+            break;
+        }
+        case TAB_NX2_EXFAT: {
+            if (g_nx2_exfat_preview >= 0) {
+                if (in.l) g_nx2_exfat_preview = (g_nx2_exfat_preview + NX2_EXFAT_PREV_COUNT - 1) % NX2_EXFAT_PREV_COUNT;
+                else if (in.r) g_nx2_exfat_preview = (g_nx2_exfat_preview + 1) % NX2_EXFAT_PREV_COUNT;
+                else if (in.x || (in.touch && g_nx2_help_rect.hit(in.tx, in.ty))) { g_explain_page = 0; g_explain_modal = true; }
+                else if (in.b) g_nx2_exfat_preview = -1;
+                break;
+            }
+            if (in.x || (in.touch && g_nx2_help_rect.hit(in.tx, in.ty))) { g_explain_page = 0; g_explain_modal = true; break; }
+            Nx2Status st;
+            nx2_get_status(&st);
+            if (!st.running && (in.l || in.r)) {
+                g_nx2_exfat_preview = in.r ? 0 : (NX2_EXFAT_PREV_COUNT - 1);
+                break;
+            }
+            if (!st.running && !st.done_ok && !st.has_error) {
+                if (in.b) { set_tab(TAB_WIZARD); break; }
+                if (in.a || (in.touch && g_nx2_primary_rect.hit(in.tx, in.ty))) nx2_start(NX2_MODE_HOST_AP_EXFAT);
+            } else {
+                if (in.b || (in.touch && g_nx2_sec_rect.hit(in.tx, in.ty))) nx2_stop();
             }
             break;
         }
@@ -6150,6 +6902,8 @@ extern "C" int seed7_ui_run(void) {
                     g_explain_modal = false;
                     g_tools_intro_modal = false;
                     g_wiz_preview_idx = -1;
+                    g_nx2_fw_preview = -1;
+                    g_nx2_exfat_preview = -1;
                     if (g_tab != TAB_WIZARD && g_overlay != OV_RUNNING) set_tab(TAB_WIZARD);
                 }
                 g_plus_start = 0;
@@ -6168,6 +6922,8 @@ extern "C" int seed7_ui_run(void) {
             case TAB_LDN: draw_ldn(s, u); break;
             case TAB_JS: draw_js(s, u); break;
             case TAB_ARTEMIS_LOADER: draw_artemis_loader(s, u); break;
+            case TAB_NX2_FW: draw_nx2_fw(s, u); break;
+            case TAB_NX2_EXFAT: draw_nx2_exfat(s, u); break;
         }
         if (g_overlay == OV_RUNNING) draw_running(s);
         else if (g_overlay == OV_RESULT) draw_result(s);
@@ -6202,6 +6958,7 @@ extern "C" int seed7_ui_run(void) {
     // hbloader hands to the next launch -- the reopen crash. Now they are joined.
     remote_js_shutdown();
     seedsow_stop();
+    nx2_stop();
     local_ap_shutdown();
     httpd_request_stop();
     temp_ftp_stop();

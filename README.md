@@ -75,3 +75,6 @@ Speed7 is provided **as-is**, with no warranty of any kind. See [DISCLAIMER.md](
 * **License:** GNU General Public License v3.0 — see [LICENSE](LICENSE) and [LICENSES.md](LICENSES.md).
 
 *Just a cherry on top of other people's incredible work.*
+
+## Additional Credits
+- **JmpCallPoo** — [NX2 Local Updater AIO](https://github.com/JmpCallPoo) (GPLv2), used for the Switch 2 Firmware Updater (LDN Host) and Switch 2 exFAT Installer (Local AP Host) integration in `source/nx2/`.

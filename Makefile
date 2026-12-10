@@ -9,9 +9,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 TARGET      := speed7
 BUILD       := build
-SOURCES     := source source/recurciv
+SOURCES     := source source/recurciv source/nx2
 DATA        := data
-INCLUDES    := include/recurciv include vendor/stb
+INCLUDES    := include/recurciv include vendor/stb source/nx2
 APP_TITLE   := Speed7
 APP_AUTHOR  := StormPrompt
 APP_VERSION := 1.0.0
