@@ -192,6 +192,7 @@ static bool DeriveKeyAreaKey(const ProdKeySet *keys, u8 kaek_type, u8 key_idx, u
 static void CloseNcaPfs0(NcaPfs0Reader *r) {
     if (r->cs_open) {
         ncmContentStorageClose(&r->cs);
+        ncmExit();
     }
     memset(r, 0, sizeof(*r));
 }
